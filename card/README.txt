@@ -24,7 +24,8 @@ after that the chart is kept in .hero/charts and the song opens straight away.
   Hold the button        on a note with a tail, until the tail ends
   Prev + Next together   a chord (a joined pair of notes)
   Play/Pause             Hero Power, once its meter is half full
-  Return                 pause: Resume, Restart, Quit Song, or the speaker for the volume
+  Return                 pause: Resume, Restart, Quit Song, or the speaker
+                         for the volume
   Hold Return            leave the game (Q2 Pod's own)
 
 The wheel does nothing while you play, as the buttons sit on it. For the volume, pause and pick
@@ -53,10 +54,10 @@ DIFFICULTIES
 No difficulty asks for one button to be pressed faster than about four times a second, or
 three times in a row quickly: fast passages move between the buttons instead.
 
-Where someone sings, the notes follow the singing first; where no one does, the main tune; and
+Where someone sings, the notes follow the singing first, syncopated words included; where no one does, the main tune; and
 where there's no tune, the bass. The drums keep the pulse in between. The notes sit on the beat,
-like a hand-made chart: a part of the song that comes back plays the
-same rhythm again. Where the singer, the lead or the strings hold a note, you hold one. The lanes
+like a hand-made chart: a part of the song that comes back (a chorus, a verse
+sung again) plays as it did the first time, and each part keeps a few rhythms of its own. Where the singer, the lead or the strings hold a note, you hold one. The lanes
 move in shapes (a bounce, a zigzag, steps, an anchor on Centre), picked to rise and fall with the
 tune where it can be heard. Swing songs are charted on the swing.
 
@@ -67,11 +68,50 @@ Options: it measures your Q2's own delay.
 
 Charts made by an older Q2 Hero are made again the first time each song is picked.
 
+OSU!MANIA MAPS (and Mapperatorinator)
+Put an osu!mania map (.osu) in the same folder as a song and Q2 Hero plays it instead of its own
+chart; the song screen says "osu! map by ..." when it does. A map belongs to a song if its
+AudioFilename is the song's file name, or its own file name starts with the song's (for example
+"My Song.mp3" and "My Song [Hard].osu"), or the song is the only one in the folder.
+
+Any osu!mania map works: one you downloaded (from inside its .osz, which is a zip), or one made by
+Mapperatorinator, an AI that writes osu! maps from a song (github.com/OliBomby/Mapperatorinator).
+It needs a PC with a graphics card, or Google Colab; it can't run on the Q2. Give it the song and
+choose gamemode 3 (osu!mania) and 4 keys; then copy the .osu it writes next to the song on the
+card. One map gives all four difficulties (the easier ones thinned from it); several maps of the
+same song (say, made at difficulty 2, 3, 4 and 5) give each difficulty the one closest to it.
+
+The map is fitted to three buttons: its outer columns are Prev and Next, the middle follows the
+map's movement, a chord is Prev + Next (fewer of them on the easier difficulties), held notes stay
+held, and the same limits as Q2 Hero's own charts apply (no button pressed again too fast).
+Best scores for a map's chart are kept apart from Q2 Hero's own.
+
+AUTOOSU (AI charts on the Q2)
+Q2 Hero can have AutoOsu write the charts instead of its own rules. AutoOsu is a neural network
+(by Sihun Lee and Dasaem Jeong, github.com/issyun/AutoOsu) that learned from 1,126 osu!mania maps
+where mappers put their notes. Against eleven hand-made maps, 95-98% of its notes on Hard and
+Expert land where a mapper put one (Q2 Hero's own: 80-92%). It runs on the Q2 itself.
+
+Its trained weights aren't Q2 Hero's to hand out, so you fetch them once:
+1. On github.com/issyun/AutoOsu, open the checkpoints folder and download osu_model_v2.pt
+   (40 MB).
+2. Copy it into this .hero folder on the card, keeping its name.
+3. In Options, Charts says AutoOsu. (Set it to Q2 Hero to go back to Q2 Hero's own charts.)
+
+The first time each song is picked, after Listening comes Charting: AutoOsu writes the song's
+notes. This takes a while on the Q2 (it is a big network), so it is done once and kept. Press
+Return during Charting to play Q2 Hero's own chart this time instead; it will try again next
+time. AutoOsu decides where the notes go; Q2 Hero adds the held notes where it hears a voice or
+strings hold, as AutoOsu rarely writes held notes. The song screen says "Charted by AutoOsu".
+Best scores for AutoOsu's charts are kept apart. An osu!mania map beside a song still comes first.
+AutoOsu was made for songs with one steady tempo; songs that change tempo chart less well.
+
 OPTIONS
   Note speed     how fast the notes come down (1 to 5)
   Lefty flip     the lanes mirrored: Next on the left, Prev on the right
   Fail           On, or No Fail
   Effects        the game's own sounds: High, Low or Off
+  Charts         who writes the notes: AutoOsu (once its file is in .hero) or Q2 Hero
   Timing         how late your presses count, in ms
   Check timing   press Centre along to 16 clicks and Q2 Hero sets Timing for you
 

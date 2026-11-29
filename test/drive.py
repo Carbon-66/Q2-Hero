@@ -9,7 +9,8 @@ clock (state.txt's now_ms and now_us, CLOCK_MONOTONIC as Python's), through the 
 
 Usage: drive.py BUILD_DIR OUT_DIR SCENARIO
 Scenarios: menus (title, songs, listen, difficulty, a whole song played well, results, the kept
-chart), miss (a song left alone: it fails), pause, options (options and the timing check), lefty"""
+chart), miss (a song left alone: it fails), pause, options (options and the timing check), lefty,
+osumap (a map beside a song), flag (Flag This Spot, in a FLAGS=1 build), autoosu (AutoOsu charting a song, with its checkpoint from AO_CKPT)"""
 import os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 build, outdir, scenario = sys.argv[1:4]
@@ -44,6 +45,23 @@ if os.path.exists(SOCK):
     os.unlink(SOCK)
 if scenario == 'lefty':
     open(os.path.join(app, 'settings.txt'), 'w').write('lefty 1\nspeed 4\n')
+if scenario == 'osumap':  # a 4-key osu!mania map beside Rock 120, as Mapperatorinator would leave one
+    import json
+    tr = json.load(open(os.path.join(here, 'songs', 'Rock 120.truth')))
+    col = {'kick': 0, 'snare': 3, 'lead': 1, 'hat': 2}
+    rows = {}
+    for t, kind in tr['hits']:
+        if kind in col: rows.setdefault(int(round(t * 1000)), set()).add(col[kind])
+    objs = []
+    for k, ms in enumerate(sorted(rows)):
+        for c in sorted(rows[ms]):
+            hold = c == 1 and k % 16 == 0
+            objs.append(f'{int((c + 0.5) * 128)},192,{ms},{128 if hold else 1},0,{ms + int(tr["beat"] * 1500) if hold else 0}:0:0:0:0:')
+    open(os.path.join(music, 'Rock 120 [AI 4K].osu'), 'w').write(
+        'osu file format v14\n\n[General]\nAudioFilename: Rock 120.mp3\nMode: 3\n\n[Metadata]\nVersion:AI 4K\nCreator:Mapperatorinator\n\n'
+        '[Difficulty]\nCircleSize:4\n\n[HitObjects]\n' + '\n'.join(objs) + '\n')
+if scenario == 'autoosu':  # AutoOsu's checkpoint, as its owner would put it on the card
+    os.symlink(os.path.abspath(os.environ['AO_CKPT']), os.path.join(app, 'osu_model_v2.pt'))
 proc = subprocess.Popen([os.path.join(app, 'q2-hero'), 'plughw:0,0'], env=env, cwd=app)
 log = os.path.join(app, 'hero.log')
 
@@ -235,7 +253,9 @@ elif scenario == 'pause':
     results['resumed'] = state()['state']
     t3 = state()['now_ms']; time.sleep(1.0); t4 = state()['now_ms']
     results['clock_rate'] = t4 - t3
-    key(RETURN); time.sleep(0.3); wheel(-40, 2); time.sleep(0.2); key(CENTRE); time.sleep(0.4)
+    key(RETURN); time.sleep(0.3); snap('menu')  # Resume, Restart, Quit Song (no Flag This Spot)
+    results['no_flags_file'] = not os.path.exists(os.path.join(app, 'flags.txt'))
+    wheel(-40, 2); time.sleep(0.2); key(CENTRE); time.sleep(0.4)
     results['quit_to'] = state()['state']
     # the volume: the wheel while playing leaves it alone (the buttons sit on the wheel); the pause
     # menu's speaker opens the volume screen, where the wheel and the bar set it
@@ -258,15 +278,29 @@ elif scenario == 'pause':
     results['volume_by_bar'] = volume_file()
     key(CENTRE); time.sleep(0.2)
     results['volume_back_to'] = state()['state']
-    tap(187, 266); time.sleep(0.2)  # the speaker, tapped
+    tap(187, 282); time.sleep(0.2)  # the speaker, tapped
     results['speaker_tapped'] = state()['state']
     key(RETURN); time.sleep(0.2); key(RETURN); time.sleep(2.0)  # back to the pause menu, then resume
     results['resumed_after_volume'] = state()['state']
+elif scenario == 'flag':  # a FLAGS=1 build: Flag This Spot in the pause menu
+    open_song(1, -1)  # Rock 120, Easy
+    key(CENTRE); wait_state(S_PLAY, 5)
+    time.sleep(3.0)
+    key(RETURN); time.sleep(0.3); wheel(-40, 2); time.sleep(0.2); snap('flag-row')
+    key(CENTRE); time.sleep(0.3); snap('flagged')  # a line in flags.txt
+    try:
+        flags = open(os.path.join(app, 'flags.txt')).read().strip().split('\n')
+        results['flag_line'] = flags[-1].split('\t')[2:4] if flags and flags[-1] else []
+    except OSError:
+        results['flag_line'] = 'none'
+    results['after_flag'] = state()['state']
+    wheel(-20, 1); time.sleep(0.2); key(CENTRE); time.sleep(0.4)
+    results['quit_to'] = state()['state']
 elif scenario == 'options':
     wheel(-20, 1); key(CENTRE); wait_state(S_OPTIONS, 3); snap('options')
     key(CENTRE); time.sleep(0.1)  # speed 3 -> 4
     wheel(-20, 1); key(CENTRE)    # lefty on
-    wheel(-60, 3); time.sleep(0.1)  # Timing
+    wheel(-80, 4); time.sleep(0.1)  # Timing (past Fail, Effects, Charts)
     key(CENTRE); wheel(-40, 4); time.sleep(0.2); snap('timing-edit')
     key(CENTRE)
     results['offset_set'] = state()['offset']
@@ -310,6 +344,46 @@ elif scenario == 'lefty':
     st = state()
     results['hits'], results['notes'] = st['hits'], st['notes']
     results['chords'] = sum(1 for n in notes if n[1] == 5)
+
+elif scenario == 'osumap':
+    open_song(1, 1)  # Rock 120, Hard, from its map
+    snap('song-osu')
+    key(CENTRE); wait_state(S_PLAY, 5)
+    notes = read_chart()
+    bot(notes)
+    wait_state(S_RESULTS, 60); time.sleep(1.0)
+    st = state()
+    results['hits'], results['notes'] = st['hits'], st['notes']
+    results['held'] = sum(1 for n in notes if n[2] > 0)
+    results['from_map'] = 'from the osu! map' in open(log).read()
+
+elif scenario == 'autoosu':
+    key(CENTRE); wait_state(S_BROWSE, 3)
+    key(CENTRE); time.sleep(0.2); wheel(-20, 1); time.sleep(0.1); key(CENTRE); time.sleep(0.2)
+    wheel(-20, 1); time.sleep(0.05); key(CENTRE)  # Rock 120
+    wait_for(lambda: state().get('aophase') == 1, 60, 'AutoOsu charting')
+    time.sleep(1.0); snap('charting')
+    wait_state(S_SONG, 180); time.sleep(0.3); snap('song-autoosu')
+    results['ao_map'] = state()['aomap']
+    key(NEXT)  # Hard
+    key(CENTRE); wait_state(S_PLAY, 5)
+    notes = read_chart()
+    bot(notes)
+    wait_state(S_RESULTS, 60); time.sleep(1.0)
+    st = state()
+    results['hits'], results['notes'] = st['hits'], st['notes']
+    results['from_autoosu'] = 'from the osu! map "AutoOsu 3.2"' in open(log).read()
+    key(NEXT); key(CENTRE); wait_state(S_SONG, 3)
+    key(RETURN); wait_state(S_BROWSE, 3); time.sleep(0.2)
+    key(CENTRE); time.sleep(0.4)  # again: kept, straight to the song
+    results['second_open'], results['second_ao_map'] = state()['state'], state()['aomap']
+    key(RETURN); wait_state(S_BROWSE, 3); time.sleep(0.2)
+    wheel(20, 1); time.sleep(0.05); key(CENTRE)  # Fast 156: Back while AutoOsu charts
+    wait_for(lambda: state().get('aophase') == 1, 60, 'AutoOsu charting')
+    time.sleep(0.5); key(RETURN)
+    wait_state(S_SONG, 20)
+    results['back_state'], results['back_ao_map'] = state()['state'], state()['aomap']
+    results['ao_files'] = sorted(f.split('.', 1)[1] for f in os.listdir(os.path.join(app, 'charts')))
 
 end = state()
 proc.send_signal(signal.SIGTERM)

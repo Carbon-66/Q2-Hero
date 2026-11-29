@@ -85,10 +85,17 @@ static void report_line(const char *line, SongInfo *info, int *done) {
 
 int dec_listen(const char *file, SongInfo *info, void (*sink)(const int16_t *, unsigned, void *), void *ctx,
                volatile int *cancel, volatile float *progress) {
-    char rate[16];
-    snprintf(rate, sizeof rate, "%d", AN_RATE);
+    return dec_pcm(file, AN_RATE, 2, info, sink, ctx, cancel, progress);
+}
+
+int dec_pcm(const char *file, int sr, int channels, SongInfo *info, void (*sink)(const int16_t *, unsigned, void *),
+            void *ctx, volatile int *cancel, volatile float *progress) {
+    char rate[16], ch[4];
+    snprintf(rate, sizeof rate, "%d", sr);
+    snprintf(ch, sizeof ch, "%d", channels);
+    const int fb = 2 * channels; /* bytes a frame */
     const char *args[] = { ffmpeg_path(), "-nostdin", "-hide_banner", "-nostats", "-i", file, "-map", "0:a:0",
-                           "-f", "s16le", "-ac", "2", "-ar", rate, "pipe:1", 0 };
+                           "-f", "s16le", "-ac", ch, "-ar", rate, "pipe:1", 0 };
     int out, err;
     memset(info, 0, sizeof *info);
     pid_t pid = spawn(args, &out, &err);
@@ -122,27 +129,27 @@ int dec_listen(const char *file, SongInfo *info, void (*sink)(const int16_t *, u
             }
         }
         if (p[0].revents) {
-            unsigned char *b = (unsigned char *)buf; /* stereo frames, 4 bytes; a part frame waits */
+            unsigned char *b = (unsigned char *)buf; /* whole frames; a part frame waits */
             memcpy(b, carry, (size_t)rem);
             ssize_t n = read(out, b + rem, sizeof buf - (size_t)rem);
             if (n <= 0) break;
             n += rem;
-            rem = (int)(n & 3);
+            rem = (int)(n % fb);
             memcpy(carry, b + n - rem, (size_t)rem);
-            unsigned frames = (unsigned)(n / 4);
+            unsigned frames = (unsigned)(n / fb);
             sink(buf, frames, ctx);
             got += frames;
-            if (progress && info->duration > 0) *progress = clampf((float)(got / (info->duration * AN_RATE)), 0, 1);
+            if (progress && info->duration > 0) *progress = clampf((float)(got / (info->duration * sr)), 0, 1);
         }
     }
     int cancelled = cancel && *cancel;
     close(out), close(err);
     reap(pid);
-    if (!info->duration) info->duration = (double)got / AN_RATE;
+    if (!info->duration) info->duration = (double)got / sr;
     logf_("listen: %s: %llu frames (%.1f s by the report), \"%s\" by \"%s\"%s", file, got, info->duration,
           info->title, info->artist, cancelled ? ", cancelled" : "");
     if (cancelled) return 1;
-    return got > AN_RATE ? 0 : -1;
+    return got > (unsigned long long)sr ? 0 : -1;
 }
 
 /* ---------------------------------------------------------------------------------------------

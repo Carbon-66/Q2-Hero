@@ -32,6 +32,7 @@ void settings_load(void) {
         else if (sscanf(line, "offset_bt %d", &v) == 1) set.offset_ms[1] = clampi(v, -300, 600);
         else if (sscanf(line, "offset_usb %d", &v) == 1) set.offset_ms[2] = clampi(v, -300, 600);
         else if (sscanf(line, "diff %d", &v) == 1) set.last_diff = clampi(v, 0, DIFFS - 1);
+        else if (sscanf(line, "charter %d", &v) == 1) set.charter = !!v;
         else if (!strncmp(line, "dir ", 4)) snprintf(set.last_dir, sizeof set.last_dir, "%s", line + 4);
     }
     if (f) fclose(f);
@@ -40,9 +41,9 @@ void settings_load(void) {
 void settings_save(void) {
     FILE *f = fopen("settings.txt.new", "w");
     if (!f) return;
-    fprintf(f, "speed %d\nlefty %d\nnofail %d\nsfx %d\noffset_jack %d\noffset_bt %d\noffset_usb %d\ndiff %d\ndir %s\n",
+    fprintf(f, "speed %d\nlefty %d\nnofail %d\nsfx %d\noffset_jack %d\noffset_bt %d\noffset_usb %d\ndiff %d\ncharter %d\ndir %s\n",
             set.speed, set.lefty, set.nofail, set.sfx, set.offset_ms[0], set.offset_ms[1], set.offset_ms[2],
-            set.last_diff, set.last_dir);
+            set.last_diff, set.charter, set.last_dir);
     if (!fclose(f)) rename("settings.txt.new", "settings.txt");
 }
 

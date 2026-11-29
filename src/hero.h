@@ -8,7 +8,7 @@
 #define HERO_H
 #include <stdint.h>
 
-#define VERSION "1.7"
+#define VERSION "2.2.1"
 #define VIEW_W 375 /* the UI's landscape view: the portrait panel turned */
 #define VIEW_H 320
 #define CORNER 80 /* the glass's rounded corners, px */
@@ -90,6 +90,9 @@ typedef struct {
 /* the whole song, mono at AN_RATE, handed in blocks to sink; 0 ok, -1 failed, 1 cancelled */
 int dec_listen(const char *file, SongInfo *info, void (*sink)(const int16_t *, unsigned, void *), void *ctx,
                volatile int *cancel, volatile float *progress);
+/* the same, at any rate and number of channels (autoosu.c's: 44.1 kHz, one) */
+int dec_pcm(const char *file, int sr, int channels, SongInfo *info, void (*sink)(const int16_t *, unsigned, void *),
+            void *ctx, volatile int *cancel, volatile float *progress);
 int dec_stream_start(const char *file); /* into sound.c's ring, at RATE, stereo */
 void dec_stream_stop(void);
 
@@ -155,7 +158,40 @@ typedef struct {
     int base_score;
 } Chart;
 int chart_make(const Analysis *a, int diff, Chart *c);
+
+/* osumap.c: osu!mania maps beside a song (hand-made, or by Mapperatorinator) */
+typedef struct {
+    float t, end; /* s; end: a hold's, else 0 */
+    int8_t col;
+} OsuNote;
+typedef struct {
+    int keys, n;
+    OsuNote *note;
+    float rows_per_s;
+    char version[64], creator[64];
+} OsuMap;
+#define OSU_MAX 8
+typedef struct {
+    int n;
+    OsuMap map[OSU_MAX]; /* least busy first */
+} OsuMaps;
+int osu_load(const char *song_path, OsuMaps *out); /* how many */
+void osu_free(OsuMaps *m);
+/* chart.c: a difficulty's notes from the maps: the map nearest its density, thinned where busier,
+ * laid on three lanes under the same rules as Q2 Hero's own charts */
+int chart_from_osu(const Analysis *a, const OsuMaps *m, int diff, Chart *c);
 void chart_free(Chart *c);
+int chart_bar_start(const Analysis *a); /* the beat the bars begin on, 0..3 */
+int osu_load_one(const char *path, OsuMaps *out); /* one map, no song beside it asked for (a kept one) */
+
+/* autoosu.c: AutoOsu's network (github.com/issyun/AutoOsu) writing a song's osu!mania map */
+typedef struct AoModel AoModel;
+const char *ao_model_file(void); /* the checkpoint on the card, or 0 */
+AoModel *ao_load(const char *path);
+void ao_free(AoModel *m);
+/* the map, written to out_osu: 0 done, 1 cancelled, -1 failed */
+int ao_chart(AoModel *m, const char *song, const Analysis *a, const char *out_osu, volatile int *cancel,
+             volatile float *progress);
 float chart_miss_drain(int diff);
 
 /* ---------------------------------------------------------------------------------------------
@@ -239,6 +275,7 @@ typedef struct {
     int offset_ms[3]; /* the jack, Bluetooth, USB */
     char last_dir[512];
     int last_diff;
+    int charter;   /* 0 AutoOsu (if its checkpoint is on the card), 1 Q2 Hero */
 } Settings;
 extern Settings set;
 void settings_load(void);

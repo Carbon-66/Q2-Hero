@@ -4,6 +4,7 @@
 # card folder.
 #
 #   ./build.sh            -> build/q2-hero and dist/.hero/ (copy .hero to the card's root)
+#   FLAGS=1 ./build.sh    -> the same with Flag This Spot in the pause menu, for tuning the charts
 #
 # Needs clang, ld.lld and python3, no MIPS sysroot: sysroot/include declares what the game uses,
 # and the stub libraries made by sysroot/stubs/gen.py carry the real sonames and symbol versions,
@@ -19,6 +20,7 @@ TARGET="--target=mipsel-linux-gnu -march=mips32r2 -mabi=32 -mfp64 -mnan=2008 -ma
 COMMON="$TARGET -mabicalls -fno-pic -G0 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-math-errno"
 STRICT="-Wall -Wextra -Wno-unused-parameter -Werror"
+[ "${FLAGS:-0}" = 1 ] && COMMON="$COMMON -DHERO_FLAGS"
 
 rm -rf build/obj
 mkdir -p build/obj

@@ -46,7 +46,7 @@
  * come early). */
 #define ONSET_LAG 0.0245f
 #define CACHE_MAGIC 0x43483251u /* "Q2HC" */
-#define CACHE_VERSION 9
+#define CACHE_VERSION 12
 #define MEL_LO 45 /* the tune's candidates: A2 .. */
 #define MEL_N 126 /* .. in thirds of a semitone */
 #define BASS_LO 28 /* the bass's: E1 .. */

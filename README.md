@@ -64,8 +64,18 @@ notes from them.
    note and one for a chord. Each difficulty keeps its share of the best beats, half-beats and
    quarter-beats (judged half against the slots around them, so a quieter verse keeps its pulse),
    a fill only where something sounds, no two notes nearer than its least gap and no more than
-   its notes a second; chords go on its best beats. A bar that sounds like an earlier one takes
-   that bar's rhythm. Slots where the tune begins a note are preferred a little (the maps follow
+   its notes a second; chords go on its best beats. The bars begin where the bass begins its notes
+   most (beat 1: against the maps' bar lines, 7 songs of 8). Then the song's own rhythm vocabulary:
+   charters reuse a few bar rhythms through a song (in the maps, 70% of bars repeat an earlier
+   bar's rhythm), and bars a mapper charts alike are hardly told apart by their sound; so a bar
+   whose rhythm is a few cheap changes from one the song uses more often takes it (dropping a
+   strong or sung note, or adding one where little sounds, costs more, and in a bar with a lead,
+   adding a note the lead doesn't play; a commoner rhythm is worth more), in three rounds, and
+   only from bars with the same lead (a sung verse doesn't take the intro's drum rhythm). A
+   passage that comes back (its bars' tune notes, places and pitches, and bass notes matching a
+   passage some bars before, four bars agreeing) plays as it did the first time: the bars it
+   finds, mappers charted alike 72% of the time, any two bars of a song 32%. A bar with an earlier bar's rhythm repeats its chords, its held notes
+   (where something sustains), and its lanes (every other time mirrored). Slots where the tune begins a note are preferred a little (the maps follow
    the drums; a player hears the tune). Lanes come from shapes, one a bar (a bounce, a zigzag, an
    anchor on Centre, stairs): the shape, or its mirror, whose moves best follow the tune's (up to
    the right, down to the left, a repeat in place); a repeated bar plays its shape again, mirrored
@@ -86,8 +96,10 @@ notes from them.
    wavered a median 0.09 semitones, plucked and strummed ones and strings 0.02-0.03), else the
    tune's instrument, else the bass; a bar with none is charted by the drums as the maps are. In a
    bar with a lead, every note of it at the places a difficulty plays (Easy the beat, Medium the
-   half-beat, Hard and Expert the quarter) is kept, a held note stops for it and a repeated bar
-   doesn't copy over it; of the other places, a share keeps the pulse (Easy 35% of the beats,
+   half-beat, Hard and Expert the quarter) is kept, even where that grid is finer than the
+   difficulty's least gap, if no other note of the lead is that near (a syncopated word, not a
+   run: leaving such places out lost a quarter of the strong sung notes on Hard); a held note ends
+   where the lead moves on; of the other places, a share keeps the pulse (Easy 35% of the beats,
    Expert 56% of the beats and 35% of the half-beats).
 8. **Soft bars**, the song's quietest third, play gently: no zigzag across the buttons, no chords.
 9. **Playable on three buttons.** A Q2 button is pressed again comfortably about four times a
@@ -118,6 +130,72 @@ kept here). Notes that sit on a map's note, and the maps' notes Expert plays:
 In 1.6, with the button limits and many more held notes, notes on a map note are Easy 87%, Medium
 91%, Hard 92%, Expert 88%, at 0.9, 1.6, 2.7 and 3.3 notes a second; Expert covers half the maps'
 rows (the maps, made for keyboards, press one key again as fast as ten times a second).
+
+**Consistency against the maps** (`test/consist.py`): of the bar pairs a mapper charted with the
+same rhythm, Expert charted 4% alike in 1.7 and 72% in 1.8; its bars repeating an earlier bar's
+rhythm, 30% then, 71% now (the maps 70%). Notes on a map note stayed within a point or two.
+
+In 1.9, of the strong notes the tune tracker finds on the real songs, Medium charts 36%, Hard
+57%, Expert 63% (1.8: 28, 49, 57%); on the mixes with a known voice, 45/70/83/83% of the sung
+notes (Easy to Expert). Consistency gave some back: Expert charts 48% of the bar pairs a mapper
+charted alike alike (1.8: 72%), as sung lines differ where drums repeat.
+
+In 2.0, after a flagged verse played like its song's intro (a run of eighths the rhythm
+vocabulary had spread over it, from the intro's drums): there, Expert's notes on a sung note went
+from 66% to 83%, and the chorus's return plays as the chorus (96% of the places, the holds, and
+87% of the buttons the same or mirrored). Expert charts fewer of the bar pairs a mapper charted
+alike alike (11%), as the vocabulary no longer spreads one rhythm over different parts.
+
+**osu!mania maps** (`src/osumap.c`, `chart_from_osu` in `src/chart.c`). An osu!mania map in a
+song's folder (its AudioFilename the song's, or its file name starting with the song's, or the song
+alone in the folder; a map naming another file that is there is that file's) is played instead of
+Q2 Hero's own chart: hand-made, or written by Mapperatorinator (github.com/OliBomby/Mapperatorinator,
+a 219M-parameter model that runs on a PC's graphics card or in Colab, not on a Q2; gamemode 3,
+4 keys). Each difficulty takes the least busy map nearly as busy as it plays (0.9 / 1.6 / 2.6 / 3.3
+rows a second), thinned where busier (off the beat first, single notes before chords, the most
+crowded first; the least gap; the busiest second); chords up to 0 / 10 / 22 / 32% of the notes,
+the most columns on the beat first; outer columns Prev and Next, the middle following the map's
+movement; a held row on Hard and Expert held on a side with the notes under it on the other; the
+same button limits as the charts (`test/osumap.py`; in the game, `test/drive.py ... osumap`). On
+the eleven maps: every note on a mapper's note, 0.8-3.5 notes a second, no button again within
+0.2 s, Prev / Centre / Next about 23 / 40 / 23% and chords 0-17%.
+
+**AutoOsu** (`src/autoosu.c`). AutoOsu (Sihun Lee and Dasaem Jeong, ISMIR 2023 late-breaking demo,
+github.com/issyun/AutoOsu) is a 3.4M-parameter CRNN trained on 1,126 osu!mania maps: log-mel
+spectrograms at 1024/2048/4096-sample windows (44.1 kHz, 80 bands to 11 kHz, every 10 ms), four
+convolutions, a bidirectional two-layer GRU given the beat's phase (48ths), its place in the bar
+and a star rating, then a two-layer GRU writing each 10 ms step's four keys from the step before.
+Its repository has no licence, so its weights aren't shipped: the owner puts
+`checkpoints/osu_model_v2.pt` in `.hero`, and `autoosu.c` reads the zip directly (its tensors
+`data/0..46` in the model's order, the GRUs as cuDNN flat blocks, every size checked). The tempo
+and bar start come from Q2 Hero's beats (one straight-line fit, `chart_bar_start`). One map at
+3.2 stars is written (as good as three at 1.6/2.4/3.2) and thinned per difficulty by
+`chart_from_osu`; the song goes through in 20 s chunks hearing 2 s either side (notes 96-100%
+the same as whole-song inference); the projections that don't depend on the step before are
+batched 64 frames at a time; each GRU layer's two directions run on the two cores. About 13 MB of
+weights and 20 MB while charting. The map is kept as `charts/<song>.ao1.osu`. The C was checked
+against a numpy rebuild of the PyTorch model (each stage to 1e-4; the same keys from the same
+inputs). AutoOsu writes almost no holds (none in 8 of the 11 songs, and its others last ~0.18 s),
+so its rows are held where Q2 Hero hears a held sound (`osu_holds`), at Q2 Hero's shares.
+
+Against the eleven maps, after both are fitted to three buttons at the same densities (notes on
+a mapper's note / mapper's notes covered):
+
+| | Easy | Medium | Hard | Expert |
+|---|---|---|---|---|
+| Q2 Hero, maps newer than AutoOsu's data (6) | 95 / 18% | 94 / 33% | 92 / 51% | 88 / 59% |
+| AutoOsu, the same six | 99 / 17% | 99 / 31% | 97 / 51% | 95 / 60% |
+| Q2 Hero, older maps (5, maybe in its data) | 87 / 13% | 88 / 26% | 81 / 40% | 80 / 50% |
+| AutoOsu, the same five | 97 / 15% | 98 / 29% | 97 / 45% | 95 / 56% |
+
+Held notes: as many (40 / 13 / 14 / 7% of notes, Easy to Expert), and 28-33% of them begin where
+the mapper began a long note (Q2 Hero's own: 21-23%). Speed: a 76 s song charts in 8 s on a
+2.1 GHz Xeon in plain scalar code (Q2 Hero's own listening: 0.5 s); the Q2's X2000 is slower, and
+`hero.log` says how long each song took ("autoosu: ... in N s"). `test/run.sh` runs AutoOsu's
+checks and the `autoosu` scenario when `AO_CKPT` (or `../issyun/autoosu`) has the checkpoint.
+
+**Flag This Spot** (pause menu; only in builds made with `FLAGS=1 ./build.sh`, not the release) writes the version, time, difficulty, title and file to
+`flags.txt` beside the game, so a chart that feels wrong can be found and looked at.
 
 **Timing against the maps** (Expert's notes that sit on a map note, against that note): 1.5 had a
 median error of 8.9 ms, a mean of +7 ms and 11% more than 25 ms off; 1.6, with one steady tempo
@@ -157,8 +235,9 @@ on the same clock) is kept for each output: the jack, Bluetooth and USB.
 ## Building
 
 ```sh
-./build.sh       # build/q2-hero and dist/.hero (copy .hero to the card's root)
-test/run.sh      # host tests (clang, python3 with numpy and Pillow, ffmpeg)
+./build.sh           # build/q2-hero and dist/.hero (copy .hero to the card's root): the release
+FLAGS=1 ./build.sh   # the same with Flag This Spot in the pause menu, for tuning the charts
+test/run.sh          # host tests (clang, python3 with numpy and Pillow, ffmpeg)
 ```
 
 A release is a zip of the card folder: `.hero/` holding `q2-hero`, `q2app` (`game=1`, `audio=1`),
@@ -188,6 +267,7 @@ public domain or MIT) in `src/sysfont.c`, and kept. `tools/icon.py` draws the ic
 | `src/decode.c` | Songs through `/usr/bin/ffmpeg`: the listen, and the stream into the mixer |
 | `src/analyze.c` | Listening: spectra, hits, tempo, beats; the kept results |
 | `src/chart.c` | The notes for each difficulty |
+| `src/osumap.c`, `src/autoosu.c` | osu!mania maps beside a song; AutoOsu's network writing one, from its checkpoint |
 | `src/game.c` | The screens and the game |
 | `src/gfx.c`, `src/fontdata.c` | Drawing, text and maths |
 | `src/tags.c` | Titles and artists from the songs' tags: ID3v2/v1, Vorbis comments (FLAC, Ogg, Opus), MP4, APEv2, RIFF INFO |

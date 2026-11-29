@@ -407,7 +407,26 @@ static void icon_note(float x, float y, uint32_t c) {
  * The song chosen */
 static char song_path[800], song_name[256];
 static uint32_t song_id;
+static OsuMaps maps; /* osu!mania maps beside the song: played instead of Q2 Hero's own charts */
+static int ao_map;   /* maps is AutoOsu's map of the song, kept in charts/ */
+static int ao_broken; /* the checkpoint on the card couldn't be read: not tried again this time */
+/* best scores: an osu! map's and AutoOsu's apart from Q2 Hero's own chart's */
+static uint32_t score_id(void) { return ao_map ? song_id ^ 0x0a0au : maps.n ? song_id ^ 0x05a1u : song_id; }
+/* AutoOsu writes the charts: chosen in Options, and its checkpoint is on the card */
+static int use_autoosu(void) { return set.charter == 0 && !ao_broken && ao_model_file(); }
+static void ao_path(char *out, int n, uint32_t song) {
+    char cp[64];
+    cache_path(cp, sizeof cp, song); /* charts/xxxxxxxx.bin -> charts/xxxxxxxx.ao1.osu */
+    char *dot = strrchr(cp, '.');
+    if (dot) *dot = 0;
+    snprintf(out, (size_t)n, "%s.ao1.osu", cp);
+}
 static Analysis an;
+/* a difficulty's chart: from the maps if there are any, else Q2 Hero's own */
+static int chart_for(int d, Chart *c) {
+    if (maps.n && chart_from_osu(&an, &maps, d, c)) return 1;
+    return chart_make(&an, d, c);
+}
 static int have_an;
 static Chart chart;
 static int diff = MEDIUM, diff_notes[DIFFS];
@@ -418,6 +437,11 @@ static struct {
     volatile float progress;
     Listener *l;
     int running;
+    int listen;           /* Q2 Hero listens first (nothing kept) */
+    int want_ao;          /* then AutoOsu charts */
+    volatile int phase;   /* 0 listening, 1 AutoOsu charting */
+    volatile int ao_done; /* AutoOsu's map is written */
+    float ao_t0;          /* anim when AutoOsu began */
 } job;
 
 static void sink(const int16_t *pcm, unsigned n, void *ctx) {
@@ -429,21 +453,43 @@ static void sink(const int16_t *pcm, unsigned n, void *ctx) {
 
 static void *listen_job(void *unused) {
     (void)unused;
-    Analysis a;
-    memset(&a, 0, sizeof a);
-    SongInfo info;
-    int r = dec_listen(song_path, &info, sink, job.l, &job.cancel, &job.progress);
-    Listener *l = job.l;
-    if (!r) {
-        r = listen_finish(l, &a) ? -1 : 0;
-        job.l = 0;
-        if (r) analysis_free(&a);
+    int r = 0;
+    char ap[80];
+    ao_path(ap, sizeof ap, song_id);
+    if (job.listen) {
+        Analysis a;
+        memset(&a, 0, sizeof a);
+        SongInfo info;
+        r = dec_listen(song_path, &info, sink, job.l, &job.cancel, &job.progress);
+        Listener *l = job.l;
         if (!r) {
-            a.info = info;
-            char cp[64];
-            cache_path(cp, sizeof cp, song_id);
-            analysis_save(&a, cp, file_size(song_path));
-            an = a;
+            r = listen_finish(l, &a) ? -1 : 0;
+            job.l = 0;
+            if (r) analysis_free(&a);
+            if (!r) {
+                a.info = info;
+                char cp[64];
+                cache_path(cp, sizeof cp, song_id);
+                analysis_save(&a, cp, file_size(song_path));
+                unlink(ap); /* AutoOsu's map follows these beats: an older one goes */
+                an = a;
+            }
+        }
+    }
+    if (!r && job.want_ao && !job.cancel) { /* then AutoOsu: Back now keeps Q2 Hero's own charts */
+        job.progress = 0;
+        __sync_synchronize();
+        job.phase = 1;
+        AoModel *m = ao_load(ao_model_file());
+        if (!m) ao_broken = 1;
+        else {
+            int k = ao_chart(m, song_path, &an, ap, &job.cancel, &job.progress);
+            ao_free(m);
+            if (k == 0) job.ao_done = 1;
+            else if (k < 0) { /* it can't chart this song: noted, so it isn't tried each time */
+                FILE *f = fopen(ap, "w");
+                if (f) fputs("AutoOsu couldn't chart this song\n", f), fclose(f);
+            }
         }
     }
     job.result = r;
@@ -485,18 +531,32 @@ static void choose_song(const char *path, const char *name) {
     char *dot = strrchr(song_name, '.');
     if (dot && dot != song_name && strcmp(name, strrchr(path, '/') ? strrchr(path, '/') + 1 : path) == 0) *dot = 0;
     song_id = fnv(path, 0);
+    osu_free(&maps);
+    ao_map = 0;
+    osu_load(path, &maps);
     if (have_an) analysis_free(&an), have_an = 0;
-    char cp[64];
+    char cp[64], ap[80];
     cache_path(cp, sizeof cp, song_id);
+    ao_path(ap, sizeof ap, song_id);
     long size = file_size(path);
-    if (analysis_load(&an, cp, size)) {
+    int kept = analysis_load(&an, cp, size);
+    /* maps beside the song come first; else AutoOsu's, kept or to be written */
+    int want_ao = !maps.n && use_autoosu();
+    if (kept && want_ao && access(ap, F_OK) == 0) {
+        want_ao = 0;
+        if (osu_load_one(ap, &maps)) ao_map = 1;
+    }
+    if (kept && !want_ao) {
         have_an = 1;
-        logf_("song: %s (kept: %.1f BPM, %d hits)", path, an.bpm, an.nonsets);
+        logf_("song: %s (kept: %.1f BPM, %d hits%s)", path, an.bpm, an.nonsets, ao_map ? ", AutoOsu's map" : "");
         state = S_SONG;
     } else {
         memset(&job, 0, sizeof job);
-        job.l = listen_new();
-        if (!job.l || pthread_create(&job.thread, 0, listen_job, 0)) {
+        job.listen = !kept, job.want_ao = want_ao;
+        job.phase = kept ? 1 : 0, job.ao_t0 = anim;
+        if (kept) have_an = 1;
+        job.l = kept ? 0 : listen_new();
+        if ((!kept && !job.l) || pthread_create(&job.thread, 0, listen_job, 0)) {
             show_note("Out of memory", "There isn't enough memory free to listen to this song.", S_BROWSE);
             return;
         }
@@ -506,7 +566,7 @@ static void choose_song(const char *path, const char *name) {
     diff = set.last_diff;
     for (int d = 0; d < DIFFS && have_an; ++d) {
         Chart c;
-        diff_notes[d] = chart_make(&an, d, &c) ? c.count : 0;
+        diff_notes[d] = chart_for(d, &c) ? c.count : 0;
         chart_free(&c);
     }
 }
@@ -555,7 +615,7 @@ static void hero_check_ready(void) {
 
 static void start_song(void) {
     chart_free(&chart);
-    if (!chart_make(&an, diff, &chart) || !chart.count) {
+    if (!chart_for(diff, &chart) || !chart.count) {
         show_note("No notes", "Q2 Hero couldn't find a beat to chart in this song.", S_SONG);
         return;
     }
@@ -896,7 +956,7 @@ static void finish_song(void) {
     g.new_best = 0;
     if (!g.failed) {
         Best b = { g.score, g.stars, g.notes_total ? g.hits * 100 / g.notes_total : 0, g.best_streak };
-        g.new_best = best_put(song_id, diff, b);
+        g.new_best = best_put(score_id(), diff, b);
     }
     g.end_t = 0;
     state = S_RESULTS;
@@ -1043,14 +1103,42 @@ static void speaker(float cx, float cy, float k, int level, uint32_t c) {
     }
 }
 
-#define PAUSE_ROWS_Y 104
+/* The pause menu. Flag This Spot is for tuning the charts: in builds made with FLAGS=1 (HERO_FLAGS),
+ * not in the release. */
+#ifdef HERO_FLAGS
+static const char *const pause_rows[] = { "Resume", "Restart", "Flag This Spot", "Quit Song" };
+#define P_FLAG 2
+#else
+static const char *const pause_rows[] = { "Resume", "Restart", "Quit Song" };
+#endif
+#define P_ROWS (int)(sizeof pause_rows / sizeof *pause_rows)
+#define P_QUIT (P_ROWS - 1)
+#define PAUSE_ROWS_Y (92 + (4 - P_ROWS) * 20) /* the rows centred above the speaker */
+#define PAUSE_ROW_H 40
 #define SPEAKER_X (VIEW_W / 2)
-#define SPEAKER_Y 266
+#define SPEAKER_Y 282
 #define SPEAKER_R 22
 
+#ifdef HERO_FLAGS
+/* Flag This Spot: the song, the difficulty and the time, a line in flags.txt beside the game,
+ * for whoever tunes the charts to look at (the chart there felt wrong) */
+static float flagged_at = -10;
+static void flag_spot(void) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s/flags.txt", app_dir());
+    FILE *f = fopen(p, "a");
+    if (!f) return;
+    const char *title = an.info.title[0] ? an.info.title : song_name;
+    int ms = (int)(g.now * 1000);
+    fprintf(f, "%s\t%d:%02d.%d\t%s\t%s\t%s\n", VERSION, ms / 60000, ms / 1000 % 60, ms / 100 % 10, diff_name[diff], title, song_path);
+    fclose(f);
+    flagged_at = anim;
+    logf_("flagged %s at %.2f s (%s)", title, g.now, diff_name[diff]);
+}
+#endif
+
 static void pause_frame(float dt) {
-    static const char *const rows[] = { "Resume", "Restart", "Quit Song" };
-    int items = volume_can() ? 4 : 3; /* the fourth: the speaker, for the volume */
+    int items = volume_can() ? P_ROWS + 1 : P_ROWS; /* the last: the speaker, for the volume */
     if (g.pause_count > 0) { /* counting back in */
         g.pause_count -= dt;
         draw_play(0);
@@ -1066,15 +1154,20 @@ static void pause_frame(float dt) {
         return;
     }
     move_sel(&g.pause_sel, items, wheel_steps(20) + in.next - in.prev);
-    int t = row_tapped(3, PAUSE_ROWS_Y, 44, 200);
-    if (items == 4 && in.tap && abs(in.tap_x - SPEAKER_X) <= SPEAKER_R + 6 && abs(in.tap_y - SPEAKER_Y) <= SPEAKER_R + 6) t = 3;
+    int t = row_tapped(P_ROWS, PAUSE_ROWS_Y, PAUSE_ROW_H, 200);
+    if (items > P_ROWS && in.tap && abs(in.tap_x - SPEAKER_X) <= SPEAKER_R + 6 && abs(in.tap_y - SPEAKER_Y) <= SPEAKER_R + 6) t = P_ROWS;
     if (t >= 0) g.pause_sel = t;
     draw_play(0);
     darken(170);
-    text_c(F_BIG, "PAUSED", VIEW_W / 2, 52, WHITE, 256);
-    menu_rows(rows, 3, g.pause_sel, PAUSE_ROWS_Y, 44, 200);
-    if (items == 4) {
-        int on = g.pause_sel == 3;
+#ifdef HERO_FLAGS
+    if (anim - flagged_at < 1.5f) /* the flag, shown for a moment */
+        text_c(F_BIG, "FLAGGED", VIEW_W / 2, 46, GOLD, 256);
+    else
+#endif
+        text_c(F_BIG, "PAUSED", VIEW_W / 2, 46, WHITE, 256);
+    menu_rows(pause_rows, P_ROWS, g.pause_sel, PAUSE_ROWS_Y, PAUSE_ROW_H, 200);
+    if (items > P_ROWS) {
+        int on = g.pause_sel == P_ROWS;
         disc(SPEAKER_X, SPEAKER_Y, SPEAKER_R, on ? ORANGE : 0x000000, on ? 240 : 140);
         if (!on) ring(SPEAKER_X, SPEAKER_Y, SPEAKER_R, SPEAKER_R, 1.5f, 0x5a5478, 256);
         speaker(SPEAKER_X + 2, SPEAKER_Y, 1.0f, volume_level < 0 ? 50 : volume_level, on ? 0x1a0a00 : WHITE);
@@ -1084,7 +1177,10 @@ static void pause_frame(float dt) {
         play_sfx(SFX_SELECT, 200);
         if (g.pause_sel == 0) g.pause_count = 1.5f;
         else if (g.pause_sel == 1) stop_song(), start_song();
-        else if (g.pause_sel == 2) stop_song(), state = S_SONG;
+#ifdef HERO_FLAGS
+        else if (g.pause_sel == P_FLAG) flag_spot();
+#endif
+        else if (g.pause_sel == P_QUIT) stop_song(), state = S_SONG;
         else volume_ask(), g.vol_acc = 0, state = S_VOLUME;
     }
 }
@@ -1122,7 +1218,7 @@ static void volume_frame(void) {
     text_c(F_SMALL, "Centre: done", VIEW_W / 2, 266, GREY, 230);
     if (in.centre || in.back || in.play || (in.tap && (in.tap_y < VBAR_Y - 30 || in.tap_y > VBAR_Y + 34))) {
         play_sfx(SFX_SELECT, 200);
-        g.pause_sel = 3;
+        g.pause_sel = 4;
         state = S_PAUSE;
     }
 }
@@ -1311,10 +1407,19 @@ static void browse_frame(float dt) {
 
 static void listen_frame(void) {
     gradient(0, VIEW_H, 0x1a0a2e, 0x07040c);
-    text_c(F_BIG, "LISTENING", VIEW_W / 2, 30, GOLD, 256);
+    int ao = job.phase == 1;
+    text_c(F_BIG, ao ? "CHARTING" : "LISTENING", VIEW_W / 2, 30, GOLD, 256);
     text_fit(F_MED, song_name, VIEW_W / 2 - min_i(text_w(F_MED, song_name), 300) / 2, 76, 300, WHITE, 256);
-    /* what it hears, in five bands */
+    /* what it hears, in five bands; while AutoOsu writes, notes falling down five columns */
     for (int b = 0; b < 5; ++b) {
+        if (ao) {
+            float ph = anim * 1.3f + b * 0.37f;
+            ph -= (float)(int)ph;
+            uint32_t c = mix(0xff3a10, 0xffd24a, b * 60);
+            rrect(118 + b * 28, 112 + (int)(ph * 74), 20, 10, 4, c, (int)(240 * (1 - ph * 0.7f)));
+            rrect(118 + b * 28, 192, 20, 4, 2, c, 160);
+            continue;
+        }
         float v = listen_meter(job.l, b), h = 10 + v * 70;
         uint32_t c = mix(0xff3a10, 0xffd24a, b * 60);
         rrect(118 + b * 28, (int)(196 - h), 20, (int)h, 4, c, 230);
@@ -1325,26 +1430,41 @@ static void listen_frame(void) {
     char b[64];
     snprintf(b, sizeof b, "%d%%", pct);
     text_c(F_SMALL, b, VIEW_W / 2, 232, GREY, 230);
-    text_c(F_SMALL, "Finding the tune, the bass and the beat.", VIEW_W / 2, 258, GREY, 200);
-    text_c(F_SMALL, "Once a song: it's kept for next time.", VIEW_W / 2, 276, GREY, 200);
+    if (ao) {
+        text_c(F_SMALL, "AutoOsu is writing the notes.", VIEW_W / 2, 258, GREY, 200);
+        text_c(F_SMALL, "Back: Q2 Hero's charts this time.", VIEW_W / 2, 276, GREY, 200);
+    } else {
+        text_c(F_SMALL, "Finding the tune, the bass and the beat.", VIEW_W / 2, 258, GREY, 200);
+        text_c(F_SMALL, "Once a song: it's kept for next time.", VIEW_W / 2, 276, GREY, 200);
+    }
     if (in.back) job.cancel = 1;
     if (job.done) {
         pthread_join(job.thread, 0);
         job.running = 0;
         if (job.result == 0) {
             have_an = 1;
+            char ap[80];
+            ao_path(ap, sizeof ap, song_id);
+            if (job.ao_done && osu_load_one(ap, &maps)) ao_map = 1;
+            if (job.want_ao && !ao_map && ao_broken)
+                logf_("autoosu: %s couldn't be read; Q2 Hero's charts", ao_model_file() ? ao_model_file() : "the checkpoint");
             for (int d = 0; d < DIFFS; ++d) {
                 Chart c;
-                diff_notes[d] = chart_make(&an, d, &c) ? c.count : 0;
+                diff_notes[d] = chart_for(d, &c) ? c.count : 0;
                 chart_free(&c);
             }
             state = S_SONG;
             play_sfx(SFX_SELECT, 200);
+            if (job.want_ao && !ao_map && ao_broken)
+                show_note("AutoOsu can't start", "Its checkpoint on the card couldn't be read (see hero.log). Q2 Hero's own charts "
+                                                 "are used meanwhile.", S_SONG);
         } else if (job.result == 1) {
             drop_listener();
+            if (have_an) analysis_free(&an), have_an = 0;
             state = S_BROWSE;
         } else {
             drop_listener();
+            if (have_an) analysis_free(&an), have_an = 0;
             show_note("Can't read this song", "The Q2's ffmpeg couldn't decode it, or it has no beat to follow. "
                                               "Try another song.", S_BROWSE);
         }
@@ -1368,6 +1488,16 @@ static void song_frame(void) {
     int bw = min_i(text_w(F_SMALL, b), 310);
     text_fit(F_SMALL, b, VIEW_W / 2 - bw / 2, 42, 310, GREY, 240);
     int y0 = 74, h = 48, x0 = 44, w = VIEW_W - 88;
+    if (maps.n) { /* whose chart: an osu! map's, or AutoOsu's */
+        const OsuMap *mp = &maps.map[maps.n - 1];
+        if (ao_map) snprintf(b, sizeof b, "Charted by AutoOsu");
+        else if (mp->creator[0]) snprintf(b, sizeof b, "osu! map by %s", mp->creator);
+        else snprintf(b, sizeof b, "osu! map");
+        if (maps.n > 1) snprintf(b + strlen(b), sizeof b - strlen(b), " (%d)", maps.n);
+        int mw = min_i(text_w(F_SMALL, b), 300);
+        text_fit(F_SMALL, b, VIEW_W / 2 - mw / 2, 60, 300, GOLD, 230);
+        y0 = 84, h = 45;
+    }
     int tp = -1;
     if (in.tap && in.tap_y >= y0 && in.tap_y < y0 + DIFFS * h) tp = (in.tap_y - y0) / h, diff = tp;
     for (int d = 0; d < DIFFS; ++d) {
@@ -1379,7 +1509,7 @@ static void song_frame(void) {
         text(F_MED, diff_name[d], x0 + 16, y + 5, c, 256);
         snprintf(b, sizeof b, "%d notes", diff_notes[d]);
         text(F_SMALL, b, x0 + 16, y + 24, on ? 0x4a2a00 : GREY, 230);
-        Best best = best_get(song_id, d);
+        Best best = best_get(score_id(), d);
         if (best.score) {
             for (int s = 0; s < 5; ++s) star(x0 + w - 70 + s * 13.0f, y + 13.0f, 6, s < best.stars ? (on ? 0x3a1a00 : GOLD) : (on ? 0xd07010 : 0x3a3648), 256);
             snprintf(b, sizeof b, "%d", best.score);
@@ -1497,15 +1627,15 @@ static void calibrate_frame(void) {
 }
 
 static void options_frame(void) {
-    enum { O_SPEED, O_LEFTY, O_FAIL, O_SFX, O_OFFSET, O_CALIBRATE, O_BACK, O_N };
-    static const char *const label[O_N] = { "Note speed", "Lefty flip", "Fail", "Effects", "Timing", "Check timing", "Back" };
+    enum { O_SPEED, O_LEFTY, O_FAIL, O_SFX, O_CHARTS, O_OFFSET, O_CALIBRATE, O_BACK, O_N };
+    static const char *const label[O_N] = { "Note speed", "Lefty flip", "Fail", "Effects", "Charts", "Timing", "Check timing", "Back" };
     int steps = wheel_steps(20) + in.next - in.prev;
     int *off = offset_for_output();
     if (opt.editing) {
         if (steps) *off = clampi(*off + steps * 5, -300, 600), play_sfx(SFX_TICK, 160);
     } else
         move_sel(&opt.sel, O_N, steps);
-    int y0 = 52, h = 34, x0 = 40, w = VIEW_W - 80;
+    int y0 = 48, h = 30, x0 = 40, w = VIEW_W - 80;
     int tp = -1;
     if (in.tap && in.tap_y >= y0 && in.tap_y < y0 + O_N * h) tp = (in.tap_y - y0) / h, opt.sel = tp;
     gradient(0, VIEW_H, 0x1a0a2e, 0x07040c);
@@ -1522,13 +1652,16 @@ static void options_frame(void) {
         if (i == O_FAIL) snprintf(v, sizeof v, "%s", set.nofail ? "No Fail" : "On");
         if (i == O_SFX) snprintf(v, sizeof v, "%s", sfxn[set.sfx]);
         if (i == O_OFFSET) snprintf(v, sizeof v, "%+d ms", *off);
+        if (i == O_CHARTS) snprintf(v, sizeof v, "%s", set.charter == 0 && ao_model_file() ? "AutoOsu" : "Q2 Hero");
         text_r(F_MED, v, x0 + w - 14, y + 4, c, 256);
     }
     const char *hint = opt.editing ? "Turn the wheel, then Centre" :
                        opt.sel == O_OFFSET ? "How late your presses count: Centre, then the wheel" :
                        opt.sel == O_LEFTY ? "Next on the left, Prev on the right" :
                        opt.sel == O_SPEED ? "How fast the notes come down" :
-                       opt.sel == O_CALIBRATE ? "Press along to clicks to set Timing" : "";
+                       opt.sel == O_CALIBRATE ? "Press along to clicks to set Timing" :
+                       opt.sel == O_CHARTS ? (ao_model_file() ? "Who writes the notes: AutoOsu's AI or Q2 Hero" :
+                                                                "AutoOsu: put osu_model_v2.pt in .hero (README)") : "";
     text_c(F_SMALL, hint, VIEW_W / 2, 296, GREY, 220);
     if (in.back) {
         if (opt.editing) opt.editing = 0;
@@ -1543,6 +1676,7 @@ static void options_frame(void) {
         case O_LEFTY: set.lefty = !set.lefty; break;
         case O_FAIL: set.nofail = !set.nofail; break;
         case O_SFX: set.sfx = (set.sfx + 1) % 3; break;
+        case O_CHARTS: set.charter = ao_model_file() ? !set.charter : 1, ao_broken = 0; break;
         case O_OFFSET: opt.editing = !opt.editing; break;
         case O_CALIBRATE: settings_save(), calibrate_start(); break;
         case O_BACK: settings_save(), state = S_TITLE; break;
@@ -1586,11 +1720,12 @@ static void write_state(void) {
     if (!f) return;
     fprintf(f, "state %d\nsel %d\nnents %d\ndiff %d\nscore %d\nhits %d\nmisses %d\nnotes %d\nstreak %d\nbest_streak %d\n"
                "now_ms %d\nrock %d\nhero %d\nhero_on %d\nstars %d\nlisten %d\nhave_an %d\nbpm10 %d\nnonsets %d\nspeed %d\n"
-               "offset %d\nvolume %d\nnow_us %lld\nfailed %d\nopt %d\ncal_taps %d\ncal_ms %d\n",
+               "offset %d\nvolume %d\nnow_us %lld\nfailed %d\nopt %d\ncal_taps %d\ncal_ms %d\naophase %d\naomap %d\n",
             state, state == S_BROWSE ? sel : state == S_SONG ? diff : 0, nents, diff, g.score, g.hits, g.misses,
             g.notes_total, g.streak, g.best_streak, (int)(g.now * 1000), (int)(g.rock * 100), (int)(g.hero * 100),
             g.hero_on, g.stars, (int)(job.progress * 100), have_an, (int)(an.bpm * 10), an.nonsets, set.speed,
-            *offset_for_output(), volume_level, (long long)g.now_us, g.failed, opt.sel, cal.taps, cal.result_ms);
+            *offset_for_output(), volume_level, (long long)g.now_us, g.failed, opt.sel, cal.taps, cal.result_ms,
+            state == S_LISTEN ? job.phase : 0, ao_map);
     fclose(f);
     rename("state.txt.new", "state.txt");
     static Note *written;
@@ -1643,7 +1778,7 @@ int game_main(void) {
         if (state < 0) break;
         present(fb);
         write_state();
-        frame_t += FPS_US;
+        frame_t += state == S_LISTEN && job.phase == 1 ? 4 * FPS_US : FPS_US; /* AutoOsu wants both cores */
         uint64_t after = now_us();
         if (frame_t > after) sleep_us((unsigned)(frame_t - after));
         else if (after - frame_t > 100000) frame_t = after;
